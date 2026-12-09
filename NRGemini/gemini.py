@@ -96,8 +96,8 @@ CARBON_MODEL = "gemini-4-carbon"
 NEON_MODEL = "gemini-4-neon"
 # 빠진 모델 → 대신 쓸 모델. 저장된 서버·개인 설정이 이 모델을 가리키면 재시작 때 옮긴다 (추론 강도는 유지, 안 맞으면 high).
 RETIRED_TEXT_MODELS = {"gemini-4-argon": NEON_MODEL}
-# 이미지 생성·편집은 Nano Banana 2.1 하나만 쓴다 (서버 설정에 예전 모델이 남아 있어도 get_config가 덮어쓴다)
-IMAGE_MODEL = "gemini-nano-banana-2.1"
+# 이미지 생성·편집 모델은 서버에 저장된 이전 값보다 우선한다.
+IMAGE_MODEL = "gemini-nano-banana-3"
 
 # 모델별로 받는 thinking_level (aistudio.google.com/docs/thinking, 2026-11 기준).
 # Gemini 4는 minimal을 에러로 거부하고, xhigh는 Hydrogen에만 있다. 첫 값이 아니라 아래 DEFAULT가 기본값이다.
@@ -2992,7 +2992,7 @@ async def call_nano_banana(contents, image_model=None):
             interaction = await create_model_interaction(
                 model=image_model,
                 input_data=input_blocks,
-                response_format={"type": "image"},
+                response_format={"type": "image", "mime_type": "image/png"},
                 timeout_seconds=GEMINI_IMAGE_TIMEOUT_SECONDS,
             )
             status = get_interaction_status(interaction)
