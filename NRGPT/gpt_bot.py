@@ -79,7 +79,7 @@ MODELS = {
         "efforts": EFFORT_LEVELS,
         "price": (1.0, 5.0, 0.05, 1.25),
     },
-    # 6.2 Sol·Astra (2026-11 공식 문서): effort low~max, none은 400으로 거부. temperature·top_p도 받지 않는다.
+    # Sol·Astra가 지원하는 고정 추론 강도는 low부터 max까지다.
     "sol": {
         "id": "gpt-6.2-sol",
         "name": "GPT-6.2 Sol",
@@ -87,10 +87,10 @@ MODELS = {
         "price": (2.0, 10.0, 0.10, 2.50),
     },
     "astra": {
-        "id": "gpt-6.2-astra",
-        "name": "GPT-6.2 Astra",
+        "id": "gpt-6.3-astra",
+        "name": "GPT-6.3 Astra",
         "efforts": EFFORT_LEVELS[1:],
-        "price": (8.0, 40.0, 0.40, 10.0),  # 캐시 쓰기 가격은 문서에 없어 입력의 1.25배로 추정
+        "price": (8.0, 40.0, 0.40, 10.0),
     },
 }
 DEFAULT_MODEL_KEY = "terra"

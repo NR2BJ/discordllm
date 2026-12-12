@@ -53,12 +53,6 @@ except PackageNotFoundError:
     GENAI_SDK_VERSION = "unknown"
 
 
-def is_enabled(value):
-    if isinstance(value, str):
-        return value.strip().lower() in ("1", "true", "yes", "on")
-    return bool(value)
-
-
 ENABLE_UVLOOP = os.environ.get("GEMINI_ENABLE_UVLOOP", "0") == "1"
 if ENABLE_UVLOOP:
     try:
@@ -152,11 +146,6 @@ GEMINI_IMAGE_TIMEOUT_SECONDS = 300.0
 # File API 업로드 + ACTIVE 대기 전체 상한. SDK 업로드에는 자체 시간 제한이 없어 채널 잠금을 쥔 채 멈출 수 있다.
 GEMINI_FILE_UPLOAD_TIMEOUT_SECONDS = 180.0
 GEMINI_IMAGE_MAX_ATTEMPTS = 2
-ROUTING_MODEL = os.environ.get(
-    "GEMINI_ROUTING_MODEL",
-    FLASH_LITE_MODEL,
-)
-DEFAULT_ACTION_ROUTER_ENABLED = is_enabled(os.environ.get("GEMINI_ENABLE_ACTION_ROUTER", "1"))
 # VIDEO_GEN_MODEL = "veo-3.1-generate-preview"  # 비용 절감으로 임시 비활성화
 
 # 히스토리는 블록 단위로 자른다: 창이 DEFAULT_HISTORY_LIMIT개에서 시작해 + 블록 - 1개까지 뒤로만 늘고,
@@ -186,32 +175,7 @@ MODEL_HISTORY_LIMITS = {
     FLASH_LITE_MODEL: 20,
 }
 
-IMAGE_ACTION_NOUN_RE = re.compile(
-    r"(이미지|그림|사진|짤|일러스트|삽화|캐릭터|배경|썸네일|아이콘|로고|아바타|프로필|만화|웹툰|"
-    r"\bimage\b|\bpicture\b|\bphoto\b|\billustration\b|\bdrawing\b|\blogo\b|\bicon\b|\bthumbnail\b|\bmeme\b|\bavatar\b|\bwallpaper\b)",
-    re.IGNORECASE,
-)
-IMAGE_ACTION_VERB_RE = re.compile(
-    r"(그려|그리|그린|그림으로|이미지로|사진처럼|짤로|생성|만들|제작|렌더|편집|수정|변환|합성|지워|넣어|추가|바꿔|"
-    r"\bgenerate\b|\bdraw\b|\bcreate\b|\bmake\b|\brender\b|\bedit\b|\bmodify\b|\btransform\b|\bremove\b|\badd\b)",
-    re.IGNORECASE,
-)
-IMAGE_DRAW_REQUEST_RE = re.compile(
-    r"(그려\s*(줘|봐|라|달라|달라고|주라|주세요)?|그리(라고|라|세요|시오|기)|그리(?=\s|$|[.!?,])|"
-    r"\bdraw\b|\bsketch\b)",
-    re.IGNORECASE,
-)
-CURRENT_IMAGE_EDIT_RE = re.compile(
-    r"(이거|이것|저거|저것|첨부|사진|이미지|그림|짤|reference|attached|this|that).{0,40}"
-    r"(편집|수정|변환|합성|지워|넣어|추가|바꿔|스타일|풍으로|배경|edit|modify|transform|remove|add|style|background)",
-    re.IGNORECASE,
-)
 IMAGE_ATTACHMENT_EXTENSIONS = (".png", ".jpg", ".jpeg", ".webp", ".gif")
-FOLLOWUP_IMAGE_EDIT_RE = re.compile(
-    r"(이거|이것|이게|저거|저것|그거|그것|아까|방금|전에|위에|최근|this|that|previous|recent|above).{0,80}"
-    r"(만들|그려|그리|바꿔|변환|수정|편집|합성|처럼|같이|느낌|스타일|풍으로|make|draw|turn|change|edit|style)",
-    re.IGNORECASE,
-)
 _COMMON_RULES = """## General Rules
 - Respond in the user's language and mirror their tone (casual, formal, vulgar — match them).
 - If the user sets up a specific roleplay scenario (character, world, setting), maintain it consistently within that conversation. Do NOT treat casual chat as "established context" that must persist.
@@ -1470,38 +1434,6 @@ def infer_attachment_mime(attachment, detected_mime=None):
     if filename.endswith(".png"):
         return "image/png"
     return "application/octet-stream"
-
-
-def get_structured_helper_model(text_model=None):
-    return ROUTING_MODEL
-
-
-def has_image_generation_signal(text, *, has_current_images=False):
-    text = (text or "").strip()
-    if not text:
-        return False
-    if IMAGE_DRAW_REQUEST_RE.search(text):
-        return True
-    if IMAGE_ACTION_NOUN_RE.search(text) and IMAGE_ACTION_VERB_RE.search(text):
-        return True
-    if has_current_images and CURRENT_IMAGE_EDIT_RE.search(text):
-        return True
-    return False
-
-
-def should_call_action_router(
-    text,
-    *,
-    has_current_images=False,
-    has_recent_images=False,
-    allow_image_generation=True,
-    allow_recent_images=True,
-):
-    if allow_image_generation and has_image_generation_signal(text, has_current_images=has_current_images):
-        return True
-    if allow_recent_images and has_recent_images and FOLLOWUP_IMAGE_EDIT_RE.search(text or ""):
-        return True
-    return False
 
 
 CURRENT_TIME_MARKER_ECHO_RE = re.compile(r"^\s*\[System time: [^\]\n]+\]\s*|\s*\[System time: [^\]\n]+\]\s*$")
@@ -2802,7 +2734,6 @@ async def route_message_action(
     *,
     has_current_images=False,
     has_recent_images=False,
-    text_model=None,
     recent_context=None,
 ):
     if not CLIENT:
@@ -2812,9 +2743,6 @@ async def route_message_action(
             "use_recent_images": False,
             "reason": "client unavailable",
         }
-    if text_model is None:
-        text_model = TEXT_MODEL
-    text_model = get_structured_helper_model(text_model)
     recent_context = (recent_context or "").strip()
     prompt = f"""
 You are a routing planner for a Discord AI bot.
@@ -2841,11 +2769,14 @@ User message:
 {last_user_msg}
 """.strip()
 
+    started = time_module.perf_counter()
     try:
         interaction = await create_model_interaction(
-            model=text_model,
+            model=FLASH_LITE_MODEL,
+            thinking_level="minimal",
             input_data=prompt,
             response_schema=IMAGE_ACTION_SCHEMA,
+            timeout_seconds=10,
         )
         payload = coerce_json_object(extract_interaction_text(interaction))
         if not payload:
@@ -2853,14 +2784,8 @@ User message:
         action = payload.get("action", "respond_text")
         if action not in {"respond_text", "generate_image"}:
             action = "respond_text"
-        if (
-            action == "generate_image"
-            and not payload.get("use_recent_images")
-            and not has_current_images
-            and has_recent_images
-            and FOLLOWUP_IMAGE_EDIT_RE.search(last_user_msg or "")
-        ):
-            payload["use_recent_images"] = True
+        print(f"[IMG] 판정={action} elapsed_ms={round((time_module.perf_counter() - started) * 1000)} "
+              f"tokens={summarize_interaction_usage(interaction)}")
         return {
             "action": action,
             "refined_prompt": (payload.get("refined_prompt") or "").strip(),
@@ -2869,14 +2794,6 @@ User message:
         }
     except Exception as e:
         print(f"[IMG] 라우팅 판정 실패: {e}")
-        is_followup_edit = bool(FOLLOWUP_IMAGE_EDIT_RE.search(last_user_msg or ""))
-        if has_image_generation_signal(last_user_msg, has_current_images=has_current_images) or is_followup_edit:
-            return {
-                "action": "generate_image",
-                "refined_prompt": "",
-                "use_recent_images": bool(is_followup_edit and has_recent_images and not has_current_images),
-                "reason": "routing failure direct image signal",
-            }
         return {
             "action": "respond_text",
             "refined_prompt": "",
@@ -3534,7 +3451,6 @@ class GeminiBot(commands.Bot):
                 "history_limit": DEFAULT_HISTORY_LIMIT,
                 "history_block": DEFAULT_HISTORY_BLOCK,
                 "image_history_limit": DEFAULT_IMAGE_HISTORY_LIMIT,
-                "action_router": DEFAULT_ACTION_ROUTER_ENABLED,
             }
         self.server_configs[gid].setdefault("text_model", TEXT_MODEL)
         self.server_configs[gid]["image_model"] = IMAGE_MODEL
@@ -3545,7 +3461,6 @@ class GeminiBot(commands.Bot):
         self.server_configs[gid].setdefault("history_limit", DEFAULT_HISTORY_LIMIT)
         self.server_configs[gid].setdefault("history_block", DEFAULT_HISTORY_BLOCK)
         self.server_configs[gid].setdefault("image_history_limit", DEFAULT_IMAGE_HISTORY_LIMIT)
-        self.server_configs[gid].setdefault("action_router", DEFAULT_ACTION_ROUTER_ENABLED)
         return self.server_configs[gid]
 
     def get_sibo(self, guild_id):
@@ -4535,29 +4450,13 @@ async def on_message(message):
                     await message.channel.send("첨부 파일을 읽지 못했습니다. 파일을 다시 올려주세요.")
                     return
 
-                route = {
-                    "action": "respond_text",
-                    "refined_prompt": "",
-                    "use_recent_images": False,
-                    "reason": "action_router_skipped",
-                }
-                action_router_enabled = is_enabled(config.get("action_router", DEFAULT_ACTION_ROUTER_ENABLED))
-                recent_images_available = bool(history_ref_images)
                 recent_context = build_recent_conversation_excerpt(history_texts)
-                if action_router_enabled and should_call_action_router(
+                route = await route_message_action(
                     message.content,
                     has_current_images=has_current_images,
-                    has_recent_images=recent_images_available,
-                    allow_image_generation=bool(server_image_model),
-                    allow_recent_images=True,
-                ):
-                    route = await route_message_action(
-                        message.content,
-                        has_current_images=has_current_images,
-                        has_recent_images=recent_images_available,
-                        text_model=server_text_model,
-                        recent_context=recent_context,
-                    )
+                    has_recent_images=bool(history_ref_images),
+                    recent_context=recent_context,
+                )
 
                 if route.get("action") == "generate_image":
                     display_prompt = route.get("refined_prompt") or message.content
