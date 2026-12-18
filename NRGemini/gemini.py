@@ -85,18 +85,20 @@ except Exception as e:
 print(f"[GEMINI] google-genai SDK {GENAI_SDK_VERSION}")
 
 FLASH_LITE_MODEL = "gemini-3.5-flash-lite"
-HYDROGEN_MODEL = "gemini-4-hydrogen"
+HELIUM_MODEL = "gemini-helium"
 CARBON_MODEL = "gemini-4-carbon"
 NEON_MODEL = "gemini-4-neon"
 # 빠진 모델 → 대신 쓸 모델. 저장된 서버·개인 설정이 이 모델을 가리키면 재시작 때 옮긴다 (추론 강도는 유지, 안 맞으면 high).
-RETIRED_TEXT_MODELS = {"gemini-4-argon": NEON_MODEL}
+RETIRED_TEXT_MODELS = {
+    "gemini-4-argon": NEON_MODEL,
+    "gemini-4-hydrogen": HELIUM_MODEL,
+}
 # 이미지 생성·편집 모델은 서버에 저장된 이전 값보다 우선한다.
 IMAGE_MODEL = "gemini-nano-banana-3"
 
-# 모델별로 받는 thinking_level (aistudio.google.com/docs/thinking, 2026-11 기준).
-# Gemini 4는 minimal을 에러로 거부하고, xhigh는 Hydrogen에만 있다. 첫 값이 아니라 아래 DEFAULT가 기본값이다.
+# 모델별 지원 추론 강도 (aistudio.google.com/docs/thinking).
 TEXT_MODEL_SPECS = {
-    "hydrogen": {"model": HYDROGEN_MODEL, "label": "Gemini 4 Hydrogen", "levels": ("low", "medium", "high", "xhigh")},
+    "helium": {"model": HELIUM_MODEL, "label": "Gemini Helium", "levels": ("minimal", "low", "medium", "high", "xhigh")},
     "neon": {"model": NEON_MODEL, "label": "Gemini 4 Neon", "levels": ("low", "medium", "high", "xhigh")},
     "carbon": {"model": CARBON_MODEL, "label": "Gemini 4 Carbon", "levels": ("low", "medium", "high")},
     "flash-lite": {"model": FLASH_LITE_MODEL, "label": "Gemini 3.5 Flash-Lite", "levels": ("minimal", "low", "medium", "high")},
@@ -118,7 +120,7 @@ def normalize_thinking_level(text_model, thinking_level):
     return DEFAULT_THINKING_LEVEL
 
 
-# /model 선택지: 모델 × 추론 강도 (예: hydrogen-xhigh). 디스코드 선택지 25개 제한 안쪽.
+# /model 선택지: 모델 × 추론 강도 (예: helium-xhigh). 디스코드 선택지 25개 제한 안쪽.
 AVAILABLE_MODELS = {
     f"{key}-{level}": {
         "display_name": f"{spec['label']} · 추론 {level}",
@@ -129,7 +131,7 @@ AVAILABLE_MODELS = {
     for key, spec in TEXT_MODEL_SPECS.items()
     for level in spec["levels"]
 }
-TEXT_MODEL = HYDROGEN_MODEL
+TEXT_MODEL = HELIUM_MODEL
 TEXT_THINKING_LEVEL = DEFAULT_THINKING_LEVEL  # 개인·서버 설정이 없을 때 쓰는 기본 (/model은 더 이상 글로벌을 바꾸지 않는다)
 # Deep Research는 모델 선택과 분리된 전용 명령어(/deepo, /deepm)로만 실행
 DEEP_RESEARCH_AGENTS = {
@@ -171,7 +173,7 @@ TEXT_ATTACHMENT_EXTENSIONS = (
     ".log", ".xml", ".yaml", ".yml", ".toml", ".ini", ".sh", ".csv", ".tsv",
 )
 MODEL_HISTORY_LIMITS = {
-    HYDROGEN_MODEL: 20,
+    HELIUM_MODEL: 20,
     FLASH_LITE_MODEL: 20,
 }
 
