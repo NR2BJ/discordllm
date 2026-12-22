@@ -62,7 +62,7 @@ WEB_SEARCH_MAX_CALLS = 5  # 한 메시지에서 검색 호출 총 상한
 WEB_SEARCH_MAX_ROUNDS = WEB_SEARCH_MAX_CALLS  # 한 번에 하나씩 검색해도 한도를 다 쓸 수 있게 왕복 수를 맞춘다
 MAX_PAUSE_TURNS = 3  # Claude 기본 검색이 길어져 pause_turn으로 멈췄을 때 이어서 보내는 횟수 상한
 
-# 모든 모델이 어댑티브 사고만 쓴다. 사고 강도(effort)를 비우면 모델 기본값(Haiku·Opus medium, Sonnet·Fable high).
+# 사고 강도(effort)를 비우면 각 모델의 기본값을 쓴다.
 # 가격은 100만 토큰당 달러: (입력, 출력, 캐시 읽기, 캐시 쓰기 5분). 로그에 찍는 예상 비용 계산용이다.
 # 캐시 쓰기 1시간은 입력 단가의 2배라 따로 적지 않는다 (UsageTally.add_usage에서 계산).
 MODELS = {
@@ -74,14 +74,14 @@ MODELS = {
         "long_context": (100_000, (0.50, 2.50, 0.05, 0.625)),  # 프롬프트가 10만 토큰을 넘으면 이 요금
     },
     "sonnet": {
-        "id": "claude-sonnet-5-5",
-        "name": "Claude Sonnet 5.5",
-        "default_effort": "high",
+        "id": "claude-sonnet-5-6",
+        "name": "Claude Sonnet 5.6",
+        "default_effort": "medium",
         "price": (2.0, 10.0, 0.10, 2.50),
     },
     "opus": {
-        "id": "claude-opus-5-5",
-        "name": "Claude Opus 5.5",
+        "id": "claude-opus-5-6",
+        "name": "Claude Opus 5.6",
         "default_effort": "medium",
         "price": (4.0, 20.0, 0.20, 5.0),
     },
