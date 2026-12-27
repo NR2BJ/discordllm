@@ -17,6 +17,7 @@ import html as html_module
 import io
 import warnings
 import re
+import shutil
 import tempfile
 import traceback
 import time as time_module
@@ -270,6 +271,16 @@ SIBO_PRELOAD_LEAD = 0.3  # 정각 전 ffmpeg 미리 띄워 파이프 버퍼 채�
 LAVALINK_POST_CONNECT_GRACE = 0.50  # Lavalink 최초 연결 직후 첫 재생 앞머리 손실 완충
 LAVALINK_SHORT_CLIP_PAD_MS = 220
 LAVALINK_SIBO_PAD_MS = 120
+# 2027년 한정. 다음 행사 때는 음원과 타종 시각을 함께 교체한다.
+NEW_YEAR_GUILD_ID = 321968134913523713
+NEW_YEAR_TARGET = datetime(2027, 1, 1, tzinfo=KST)
+NEW_YEAR_PREP = NEW_YEAR_TARGET - timedelta(seconds=45)
+# 보신각 현장음: 2.75초 무음, 안내와 카운트다운, 17초에 타종 1회, 28초에 종료.
+NEW_YEAR_ADVANCE_MS = 250  # 음성 전송 지연 추정값. 일반 시보 보정과 별개다.
+NEW_YEAR_START = NEW_YEAR_TARGET - timedelta(seconds=17, milliseconds=NEW_YEAR_ADVANCE_MS)
+NEW_YEAR_DURATION_MS = 28_000
+NEW_YEAR_END = NEW_YEAR_START + timedelta(milliseconds=NEW_YEAR_DURATION_MS)
+NEW_YEAR_AUDIO = Path(BASE_DIR) / "newyear.flac"
 VOICE_RECONNECT_DELAY = 3.0
 VOICE_STATE_REJOIN_DELAY = 8.0
 VOICE_RECONNECT_COOLDOWN = 20.0
@@ -883,6 +894,8 @@ def should_refresh_voice_on_join(member, before, after):
         return False
     if after.channel != vc.channel or bot.get_voice_target(guild.id) != after.channel.id:
         return False
+    if new_year_in_progress(guild.id):
+        return False
     if sum(1 for person in after.channel.members if not person.bot) != 1 or voice_is_playing(vc):
         return False
     connected_age = bot.get_voice_connected_age(guild.id)
@@ -1007,6 +1020,8 @@ async def play_lavalink_local_sound(player, filepath, volume, *, replace=True, l
 async def play_sound_in_vc(guild, member, sound_name, bot_instance):
     if not member.voice or not member.voice.channel:
         return False, "음성 채널에 먼저 접속해주세요."
+    if new_year_in_progress(guild.id):
+        return False, "새해 타종을 준비하거나 재생하고 있어요. 잠시 후 다시 시도해 주세요."
 
     key = unicodedata.normalize("NFC", sound_name.lower())
     if key not in bot_instance.sound_files:
@@ -1030,6 +1045,8 @@ async def play_sound_in_vc(guild, member, sound_name, bot_instance):
     if vc is None:
         return False, "음성 채널 연결에 실패했습니다."
 
+    if new_year_in_progress(guild.id):
+        return False, "새해 타종이 끝난 뒤 다시 시도해 주세요."
     if voice_is_playing(vc):
         await voice_stop(vc)
 
@@ -3414,6 +3431,7 @@ class GeminiBot(commands.Bot):
         global SIBO_LATENCY_COMP
         SIBO_LATENCY_COMP = self.server_configs.get("_global", {}).get("sibo_comp", SIBO_LATENCY_COMP)
         self.active_views = []  # View 참조 유지용
+        self.new_year_task = None
         self.mafic_pool = mafic.NodePool(self) if LAVALINK_ENABLED else None
         self.mafic_node = None
         self.mafic_connect_lock = asyncio.Lock()
@@ -3477,11 +3495,13 @@ class GeminiBot(commands.Bot):
         cfg.pop("sibo", None)
         self.save_config()
 
-    def get_all_sibo(self):
+    def get_all_sibo(self, target=None):
         """모든 서버의 sibo 설정을 {gid: sibo_cfg} 딕셔너리로 반환."""
         result = {}
         for gid, cfg in self.server_configs.items():
             if gid.startswith("_") or not isinstance(cfg, dict):
+                continue
+            if target == NEW_YEAR_TARGET and gid == str(NEW_YEAR_GUILD_ID):
                 continue
             sibo = cfg.get("sibo")
             if sibo and isinstance(sibo, dict):
@@ -3770,6 +3790,99 @@ async def loop_watchdog():
                 extra=f"lag={lag:.3f}s target_channel_id={target_channel_id}",
             )
 
+def new_year_in_progress(guild_id):
+    return guild_id == NEW_YEAR_GUILD_ID and NEW_YEAR_PREP <= datetime.now(KST) < NEW_YEAR_END
+
+
+def prepare_new_year_audio():
+    if not LAVALINK_ENABLED:
+        return str(NEW_YEAR_AUDIO)
+    # /app/sb는 공유 볼륨이라 이미지에 넣은 파일을 숨김 폴더로 옮겨야 Lavalink가 읽을 수 있다.
+    LAVALINK_PAD_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    path = LAVALINK_PAD_CACHE_DIR / NEW_YEAR_AUDIO.name
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
+        try:
+            with NEW_YEAR_AUDIO.open("rb") as src:
+                shutil.copyfileobj(src, tmp)
+            tmp.flush()
+            os.chmod(tmp.name, 0o644)
+            os.replace(tmp.name, path)
+        finally:
+            Path(tmp.name).unlink(missing_ok=True)
+    return build_lavalink_local_identifier(path)
+
+
+async def check_new_year_audio():
+    path = await asyncio.to_thread(prepare_new_year_audio)
+    # Mafic의 검색 접두어 없이 실제 재생 경로를 조회한다. 음성 플레이어는 건드리지 않는다.
+    scheme = "https" if LAVALINK_SECURE else "http"
+    url = f"{scheme}://{LAVALINK_HOST}:{LAVALINK_PORT}/v4/loadtracks"
+    async with aiohttp.ClientSession() as session:
+        async with session.get(url, params={"identifier": path}, allow_redirects=False,
+                               headers={"Authorization": LAVALINK_PASSWORD}) as response:
+            response.raise_for_status()
+            result = await response.json()
+    if result.get("loadType") != "track":
+        raise RuntimeError(f"Lavalink 음원 조회 실패: {result.get('loadType')} 경로={path}")
+    duration = result["data"]["info"]["length"]
+    if duration != NEW_YEAR_DURATION_MS:
+        raise RuntimeError(f"음원 길이 불일치: {duration}ms (예상 {NEW_YEAR_DURATION_MS}ms)")
+    print(f"[NEWYEAR] 무음 사전 검사 통과: Lavalink {duration}ms "
+          f"재생 시작={NEW_YEAR_START.isoformat()} 타종 목표={NEW_YEAR_TARGET.isoformat()}")
+
+
+async def wait_for_kst(target):
+    # 장시간 대기 중 서버 시계가 보정되면 남은 시간을 다시 계산한다.
+    while (remaining := (target - datetime.now(KST)).total_seconds()) > 0:
+        await asyncio.sleep(min(remaining, 60))
+
+
+async def play_new_year(guild):
+    path = await asyncio.to_thread(prepare_new_year_audio)
+    vc = guild.voice_client
+    if not voice_is_connected(vc):
+        channel_id = bot.get_voice_target(guild.id)
+        if channel_id:
+            vc = await ensure_voice_connection(guild, channel_id, reason="new_year")
+    if not voice_is_connected(vc):
+        raise RuntimeError("음성 채널에 연결되지 않았습니다.")
+
+    await wait_for_kst(NEW_YEAR_START)
+    if vc is not guild.voice_client or not voice_is_connected(vc):
+        raise RuntimeError("준비 중 음성 연결이 바뀌었습니다.")
+    late_ms = max(0, round((datetime.now(KST) - NEW_YEAR_START).total_seconds() * 1000))
+    if late_ms >= 2000:
+        raise RuntimeError(f"재생 시각을 {late_ms}ms 지나 재생을 건너뜁니다.")
+    if is_lavalink_player(vc):
+        await vc.play(path, volume=round(bot.sound_volume * 100), replace=True,
+                      start_time=late_ms or None, pause=False)
+    else:
+        if voice_is_playing(vc) or voice_is_paused(vc):
+            await voice_stop(vc)
+        source = discord.FFmpegPCMAudio(path, before_options=f"-ss {late_ms / 1000:.3f}")
+        vc.play(discord.PCMVolumeTransformer(source, volume=bot.sound_volume),
+                after=lambda error: schedule_silence_keepalive_resume(guild.id, reason="new_year"))
+    print(f"[NEWYEAR] guild={guild.id} 목표={NEW_YEAR_TARGET.isoformat()} "
+          f"앞당김={NEW_YEAR_ADVANCE_MS}ms 호출 지연={late_ms}ms")
+
+
+async def run_new_year():
+    # 자정 직전 재시작한 경우 사전 검사보다 실제 준비를 우선한다.
+    if LAVALINK_ENABLED and datetime.now(KST) + timedelta(seconds=10) < NEW_YEAR_PREP:
+        try:
+            await asyncio.wait_for(check_new_year_audio(), timeout=10)
+        except Exception as e:
+            print(f"[NEWYEAR] 무음 사전 검사 실패: {type(e).__name__}: {e} (예약 유지)")
+    try:
+        await wait_for_kst(NEW_YEAR_PREP)
+        guild = bot.get_guild(NEW_YEAR_GUILD_ID)
+        if not guild:
+            raise RuntimeError("타종 대상 서버를 찾지 못했습니다.")
+        await play_new_year(guild)
+    except Exception as e:
+        print(f"[NEWYEAR] guild={NEW_YEAR_GUILD_ID} 타종 실패: {e}")
+
+
 _sibo_generation = 0  # 시보 루프 세대 카운터
 
 def restart_sibo():
@@ -3835,7 +3948,7 @@ async def sibo_loop(my_gen=None):
                 return
 
             valid = {}
-            for gid, cfg in bot.get_all_sibo().items():
+            for gid, cfg in bot.get_all_sibo(next_hour).items():
                 sound_key = cfg.get("sound")
                 if sound_key and sound_key in bot.sound_files:
                     valid[gid] = cfg
@@ -3909,7 +4022,7 @@ async def sibo_loop(my_gen=None):
 
         # 변경됐을 수 있으니 최신 설정 다시 읽기
         valid = {}
-        for gid, cfg in bot.get_all_sibo().items():
+        for gid, cfg in bot.get_all_sibo(next_hour).items():
             sound_key = cfg.get("sound")
             if sound_key and sound_key in bot.sound_files:
                 valid[gid] = cfg
@@ -4111,6 +4224,10 @@ async def on_ready():
         _sibo_generation += 1
         bot._sibo_task = bot.loop.create_task(sibo_loop(_sibo_generation))
     print(f"[OK] 사운드 감시 + 시보 스케줄러 시작")
+    # 재연결 때 중복 예약하거나 이미 시작한 카운트다운을 다시 틀지 않는다.
+    if bot.new_year_task is None and datetime.now(KST) < NEW_YEAR_START:
+        bot.new_year_task = asyncio.create_task(run_new_year())
+        print(f"[NEWYEAR] guild={NEW_YEAR_GUILD_ID} 예약 등록: 재생 시작={NEW_YEAR_START.isoformat()}")
     for guild in bot.guilds:
         target_channel_id = bot.get_voice_target(guild.id)
         if guild.voice_client and guild.voice_client.is_connected():
@@ -5242,7 +5359,9 @@ class ControlPanelView(discord.ui.View):
         # 응답이 이미 늦어 만료됐어도 소리는 틀고 패널은 메시지 편집으로 갱신한다.
         deferred = await defer_component(interaction, f"사운드보드 [{sound_key}]")
         try:
-            success, _ = await play_sound_in_vc(interaction.guild, member, sound_key, bot)
+            success, msg = await play_sound_in_vc(interaction.guild, member, sound_key, bot)
+            if not success and deferred:
+                await interaction.followup.send(msg, ephemeral=True)
             if success:
                 SB_PLAY_LOG.append({
                     "user": get_server_display_name(interaction.guild, interaction.user),

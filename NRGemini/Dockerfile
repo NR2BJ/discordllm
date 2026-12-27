@@ -14,7 +14,7 @@ WORKDIR /app
 COPY requirements.txt .
 RUN python -m pip install --upgrade pip setuptools wheel \
     && python -m pip install --no-cache-dir -r requirements.txt
-COPY --chown=${PUID}:${PGID} gemini.py .
+COPY --chown=${PUID}:${PGID} gemini.py newyear.flac ./
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     HOME=/home/app
