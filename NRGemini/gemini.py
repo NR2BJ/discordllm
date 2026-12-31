@@ -27,7 +27,6 @@ from importlib.metadata import PackageNotFoundError, version as package_version
 from pathlib import Path
 from PIL import Image
 from datetime import datetime, timedelta, timezone
-import glob as glob_module
 import unicodedata
 from urllib.parse import urlsplit
 
@@ -78,7 +77,8 @@ if not GOOGLE_API_KEY:
     raise RuntimeError("GEMINI_API_KEY가 비어 있습니다.")
 
 try:
-    CLIENT = genai.Client(api_key=GOOGLE_API_KEY)
+    # SDK 3.x는 기본 API 버전이 v1이다. 프리뷰 에이전트(Deep Research)가 v1에 있다는 보장이 없어 기존 v1beta를 유지한다.
+    CLIENT = genai.Client(api_key=GOOGLE_API_KEY, http_options=types.HttpOptions(api_version="v1beta"))
 except Exception as e:
     print(f"[ERROR] Google Client 초기화 실패: {e}")
     CLIENT = None
@@ -166,18 +166,12 @@ MAX_IMAGE_HISTORY_LIMIT = 50
 HISTORY_MEDIA_BYTES_CAP = 14 * 1024 * 1024  # 히스토리로 다시 보내는 미디어 원본 합계 상한 (요청 크기 한도 대비)
 INLINE_MEDIA_MAX_BYTES = 15 * 1024 * 1024  # 영상·오디오를 인라인으로 보내는 크기 상한 (현재 메시지와 같은 기준)
 IMAGE_EDIT_REF_RECENT = 10  # 이미지 수정 요청에서 참조 이미지로 쓰는 최근 메시지 범위 (예전 동작 유지)
-IMAGE_SEARCH_LIMIT = 2
 MAX_DOC_CHARS = 12000
 MEMORY_EXCERPT_MAX_CHARS = 5000
 TEXT_ATTACHMENT_EXTENSIONS = (
     ".txt", ".py", ".json", ".md", ".c", ".cpp", ".js", ".html", ".css",
     ".log", ".xml", ".yaml", ".yml", ".toml", ".ini", ".sh", ".csv", ".tsv",
 )
-MODEL_HISTORY_LIMITS = {
-    HELIUM_MODEL: 20,
-    FLASH_LITE_MODEL: 20,
-}
-
 IMAGE_ATTACHMENT_EXTENSIONS = (".png", ".jpg", ".jpeg", ".webp", ".gif")
 _COMMON_RULES = """## General Rules
 - Respond in the user's language and mirror their tone (casual, formal, vulgar — match them).
@@ -281,7 +275,6 @@ NEW_YEAR_START = NEW_YEAR_TARGET - timedelta(seconds=17, milliseconds=NEW_YEAR_A
 NEW_YEAR_DURATION_MS = 28_000
 NEW_YEAR_END = NEW_YEAR_START + timedelta(milliseconds=NEW_YEAR_DURATION_MS)
 NEW_YEAR_AUDIO = Path(BASE_DIR) / "newyear.flac"
-VOICE_RECONNECT_DELAY = 3.0
 VOICE_STATE_REJOIN_DELAY = 8.0
 VOICE_RECONNECT_COOLDOWN = 20.0
 VOICE_LIBRARY_RECOVERY_GRACE = 75.0
@@ -428,9 +421,6 @@ def get_voice_ws_closed(vc):
         except Exception:
             return "error"
     return closed
-
-def get_history_limit_for_text_model(text_model):
-    return MODEL_HISTORY_LIMITS.get(text_model, DEFAULT_HISTORY_LIMIT)
 
 def clamp_history_limit(value):
     try:
@@ -2084,7 +2074,7 @@ def decode_interaction_image(data):
 def collect_interaction_outputs(interaction):
     """Interaction 응답에서 텍스트/이미지 블록을 순서대로 수집.
 
-    google-genai 2.x의 Interactions API는 결과를 `outputs`가 아니라
+    google-genai의 Interactions API는 결과를 `outputs`가 아니라
     `steps[].content[]`(type=model_output)로 반환한다. thought/tool 스텝은 건너뛰고
     model_output 스텝의 content 블록만 모은다."""
     steps = (
@@ -2870,7 +2860,7 @@ async def upload_file_api(file_data, mime_type):
     finally:
         if tmp:
             try: os.unlink(tmp.name)
-            except: pass
+            except OSError: pass
 
 async def scrap_webpage(url):
     headers = {
@@ -4223,7 +4213,7 @@ async def on_ready():
         global _sibo_generation
         _sibo_generation += 1
         bot._sibo_task = bot.loop.create_task(sibo_loop(_sibo_generation))
-    print(f"[OK] 사운드 감시 + 시보 스케줄러 시작")
+    print("[OK] 사운드 감시 + 시보 스케줄러 시작")
     # 재연결 때 중복 예약하거나 이미 시작한 카운트다운을 다시 틀지 않는다.
     if bot.new_year_task is None and datetime.now(KST) < NEW_YEAR_START:
         bot.new_year_task = asyncio.create_task(run_new_year())
@@ -5146,7 +5136,6 @@ class ControlPanelView(discord.ui.View):
             all_keys = [k for k in all_keys if k.startswith(self.folder + "/")]
         if self.search:
             all_keys = [k for k in all_keys if self.search in k]
-        self.original_keys = sorted(bot.sound_files.keys())
         self.all_keys = all_keys
         self.total_pages = max(1, (len(all_keys) + SOUNDS_PER_PAGE - 1) // SOUNDS_PER_PAGE)
         self.page = min(self.page, self.total_pages - 1)

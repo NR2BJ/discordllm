@@ -13,7 +13,7 @@ import io
 import re
 import time
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional, Tuple
+from typing import List
 from urllib.parse import quote, urlsplit
 from bs4 import BeautifulSoup
 
@@ -78,18 +78,16 @@ MAX_IMAGE_HISTORY_LIMIT = 50
 HISTORY_MEDIA_BYTES_CAP = 14 * 1024 * 1024  # 히스토리로 다시 보내는 미디어 원본 합계 상한 (요청 크기 한도 대비)
 MAX_MEDIA_BASE64_MB = 20
 MAX_DOC_CHARS = 12000
-MEMORY_EXCERPT_MAX_CHARS = 5000
 
 # 읽을 수 있는 텍스트 파일 확장자
 SUPPORTED_EXTENSIONS = ('.txt', '.py', '.c', '.cpp', '.java', '.js', '.html', 
                         '.css', '.md', '.json', '.xml', '.yaml', '.yml', '.toml', '.ini',
                         '.sh', '.rb', '.go', '.rs', '.csv', '.tsv', '.log')
 
-DEFAULT_MODEL = "google/gemini-3-flash-preview"
+DEFAULT_MODEL = "google/gemini-3.8-flash"
 DEFAULT_IMAGE_MODEL = os.environ.get("LLM_DEFAULT_IMAGE_MODEL")
 DEFAULT_IMAGE_PROMPT_MODEL = os.environ.get("LLM_IMAGE_PROMPT_MODEL") or os.environ.get("LLM_ROUTE_MODEL") or os.environ.get("LLM_MEMORY_MODEL")
 DEFAULT_PROVIDER_PRIVACY = os.environ.get("LLM_PROVIDER_PRIVACY", "allow")
-MEMORY_UPDATE_WINDOW = 8
 # Conservative token-ish guardrail for very large prompts only. Set to 0 to disable compression entirely.
 CONTEXT_COMPRESSION_MIN_TOKENS = int(os.environ.get("LLM_CONTEXT_COMPRESSION_MIN_TOKENS", "200000"))
 TIMING_DEBUG_LOGS = is_enabled(os.environ.get("LLM_TIMING_DEBUG", "1"))
@@ -179,17 +177,21 @@ class DataManager:
             try:
                 with open(filename, 'r', encoding='utf-8') as f:
                     return json.load(f)
-            except:
+            except Exception as e:
+                print(f"[WARN] JSON 로드 실패: {filename}: {e}")
                 return default_data
         return default_data
 
     @staticmethod
     def save_json(filename, data):
+        # 쓰는 도중에 꺼져도 기존 설정이 깨지지 않게 임시 파일에 쓰고 바꿔치기한다.
         try:
-            with open(filename, 'w', encoding='utf-8') as f:
+            tmp_filename = f"{filename}.tmp"
+            with open(tmp_filename, 'w', encoding='utf-8') as f:
                 json.dump(data, f, indent=2, ensure_ascii=False)
-        except:
-            pass
+            os.replace(tmp_filename, filename)
+        except Exception as e:
+            print(f"[WARN] JSON 저장 실패: {filename}: {e}")
 
 
 class DocumentCache:
@@ -410,17 +412,6 @@ async def extract_attachment_text(att):
         decoded = decode_text_bytes(raw_bytes)
         return trim_document_text(decoded), "text"
     return None, None
-
-
-def sanitize_for_memory_excerpt(text):
-    cleaned = re.sub(
-        r"\[(?:Attached File Content|Current File|Webpage Content):[^\]]+\]\s*```.*?```",
-        "[Large attached content omitted]",
-        text or "",
-        flags=re.DOTALL,
-    )
-    cleaned = re.sub(r"\s+", " ", cleaned).strip()
-    return cleaned[:MEMORY_EXCERPT_MAX_CHARS]
 
 
 def clamp_history_limit(value):
@@ -672,7 +663,6 @@ class OpenRouterClient:
             "User-Agent": "DiscordBot (OpenRouterClient, 1.0)"
         }
         self.models_list = []
-        self.models_source = "unknown"
 
     async def fetch_models_metadata(self):
         try:
@@ -694,7 +684,6 @@ class OpenRouterClient:
                             raw_list = data.get('data', [])
                             raw_list.sort(key=lambda x: x.get('created') or 0, reverse=True)
                             self.models_list = raw_list
-                            self.models_source = source
                             print(f"📚 {len(self.models_list)}개 모델 로드 완료 ({source})")
                             return
                         print(f"⚠️ 모델 정보 로드 실패 ({source}): {resp.status}")
@@ -770,12 +759,6 @@ class OpenRouterClient:
         clean_id = normalize_model_id(model_id)
         model = model_info or self.get_model_info(clean_id)
         return self._capabilities_from_model(model)
-
-    def analyze_model_type(self, model_id, model_info=None):
-        caps = self.analyze_model_capabilities(model_id, model_info=model_info)
-        if "image" in caps["input"]:
-            return 'multimodal'
-        return 'text'
 
     def get_type_string(self, model_id, model_info=None):
         caps = self.analyze_model_capabilities(model_id, model_info=model_info)
@@ -1667,7 +1650,7 @@ async def encode_image(url):
                 if resp.status == 200:
                     data = await resp.read()
                     return base64.b64encode(data).decode('utf-8'), resp.headers.get('Content-Type')
-    except: pass
+    except Exception: pass
     return None, None
 
 
@@ -1778,14 +1761,14 @@ def format_tokens(n):
         if n >= 1_000_000: return f"{n/1_000_000:.1f}M"
         if n >= 1_000: return f"{n/1_000:.0f}K"
         return str(n)
-    except: return "N/A"
+    except Exception: return "N/A"
 
 def format_date(timestamp):
     if not timestamp: return "N/A"
     try:
         dt = datetime.fromtimestamp(int(timestamp))
         return dt.strftime("%Y-%m-%d")
-    except: return "N/A"
+    except Exception: return "N/A"
 
 async def ensure_model_cache_loaded():
     if not bot.or_client.models_list:
@@ -2215,7 +2198,6 @@ async def on_message(message):
                 can_see_image = "image" in caps["input"]
                 can_see_video = "video" in caps["input"]
                 can_see_audio = "audio" in caps["input"]
-                can_gen_image = "image" in caps["output"]
                 current_display_name = get_server_display_name(message.guild, message.author)
                 search_mode = select_search_mode(base_model_info)
                 print(f"[CAPS] {current_model}: in={caps['input']} out={caps['output']} search={search_mode}")
@@ -2935,7 +2917,7 @@ async def dashboard(interaction: discord.Interaction):
             if v < 1: return f"${v:.3f}"
             return f"${v:.2f}"
         price_str = f"In: {_fmt_price(in_p)} / Out: {_fmt_price(out_p)}"
-    except: price_str = "N/A"
+    except Exception: price_str = "N/A"
 
     context = format_tokens(model_meta.get('context_length'))
     max_out = format_tokens(model_meta.get('top_provider', {}).get('max_completion_tokens'))
@@ -3012,7 +2994,7 @@ async def image_command(
             "❌ 이미지 모델이 설정되지 않았습니다. `/model image <model_id>`로 먼저 설정해주세요."
         )
         return
-    image_info, _, image_caps, image_error = await validate_model_for_use(
+    _, _, image_caps, image_error = await validate_model_for_use(
         image_model_id, require_output="image"
     )
     if image_error:

@@ -1,5 +1,5 @@
 discord.py
-anthropic>=1.17,<2
+anthropic
 aiohttp
 beautifulsoup4
 pypdf

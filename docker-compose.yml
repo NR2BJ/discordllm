@@ -4,8 +4,9 @@ name: discord
 
 services:
   discord-lavalink:
-    image: ghcr.io/lavalink-devs/lavalink
+    image: ghcr.io/lavalink-devs/lavalink:latest
     container_name: discord-lavalink
+    pull_policy: always
     restart: unless-stopped
     environment:
       SERVER_PORT: 2333
